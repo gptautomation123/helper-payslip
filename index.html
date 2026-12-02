@@ -177,6 +177,19 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .thumbs button img{width:100%;height:100%;object-fit:cover;display:block}
 .thumbs button span{font-family:var(--f-num);font-size:.68rem;font-weight:600;color:var(--accent)}
 .thumbs .lbl{font-size:.75rem;color:var(--muted)}
+.chipbtn.bal{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+/* In-app pop-up (confirmations and acknowledgements) */
+.dlg{position:fixed;inset:0;z-index:30;background:rgba(6,14,13,.55);display:flex;align-items:center;justify-content:center;
+  padding-block:calc(16px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-bottom,0px));
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px))}
+.dlg-box{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:20px 18px 16px;width:100%;max-width:360px;
+  box-shadow:0 24px 60px -24px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:8px}
+.dlg-box h2{margin:0;font-size:1.08rem;line-height:1.3;text-wrap:balance}
+.dlg-box p{margin:0;color:var(--muted);font-size:.92rem;white-space:pre-line;overflow-wrap:anywhere}
+.dlg-btns{display:flex;gap:8px;margin-top:10px}
+.dlg-btns .btn{flex:1 1 0;padding:11px 14px}
+.btn.danger{background:var(--danger);color:var(--surface);border:0}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
 .viewer{position:fixed;inset:0;z-index:20;background:rgba(6,14,13,.92);display:flex;flex-direction:column;
   padding-block:calc(10px + env(safe-area-inset-top,0px)) calc(10px + env(safe-area-inset-bottom,0px));
   padding-left:max(12px, env(safe-area-inset-left, 0px));padding-right:max(12px, env(safe-area-inset-right, 0px))}
@@ -246,6 +259,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
           </div>
           <div class="hint" id="idrHint"></div>
           <div class="chips">
+            <button type="button" class="chipbtn bal" id="balBtn" hidden></button>
             <button type="button" class="chipbtn" id="allHome">All sent home</button>
             <button type="button" class="chipbtn" id="allKeep">All kept here</button>
           </div>
@@ -320,6 +334,17 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
   </section>
 </div>
 
+<div class="dlg" id="dlg" role="alertdialog" aria-modal="true" aria-labelledby="dlgTitle" aria-describedby="dlgBody" hidden>
+  <div class="dlg-box">
+    <h2 id="dlgTitle"></h2>
+    <p id="dlgBody"></p>
+    <div class="dlg-btns">
+      <button type="button" class="btn ghost" id="dlgCancel">Cancel</button>
+      <button type="button" class="btn primary" id="dlgOk">OK</button>
+    </div>
+  </div>
+</div>
+
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Transfer slip" hidden>
   <div class="vbar">
     <span class="vn" id="vName"></span>
@@ -385,7 +410,15 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
       extras:[], deds:clone(MASTER.deds), sentHome:'', keptHere:'', idrRate:MASTER.idrRate || '', note:'', locked:false };
   }
   let S = get(DKEY);
-  if (!S || !S.month) S = HIST[prevMonthISO()] ? Object.assign(clone(HIST[prevMonthISO()]), {locked:true}) : newDraft(prevMonthISO());
+  // New slip always opens on the month after the latest saved one (or last month if nothing is saved yet).
+  // An unsaved draft for that same month is kept, so half-typed work isn't lost.
+  function addMonth(ym, n){ const [y,m] = String(ym).split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+  function nextNewMonth(){
+    const ms = Object.keys(HIST).filter(k => /^\d{4}-\d{2}$/.test(k)).sort();
+    return ms.length ? addMonth(ms[ms.length - 1], 1) : prevMonthISO();
+  }
+  const keepDraft = d => d && d.month && !d.locked && !HIST[d.month] && d.month === nextNewMonth();
+  if (!keepDraft(S)) S = newDraft(nextNewMonth());
   const saveDraft = () => put(DKEY, S);
 
   // A slip = month fields + employee/employer details + basic.
@@ -470,6 +503,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 
   // ---------- slip form ----------
   const FIELDS = ['month','payDate','restDays','restRate','sentHome','keptHere','idrRate','note'];
+  let lastSplit = 'sentHome';   // which of Sent home / Kept here was typed in last
   function fillForm(){
     FIELDS.forEach(k => { $(k).value = S[k] == null ? '' : S[k]; });
     renderLines(S, 'extras', $('extras'), 'extras', update);
@@ -494,6 +528,16 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 
     const sh = num(S.sentHome), kh = num(S.keptHere), left = r2(c.net - sh - kh);
     const sp = $('splitHint');
+
+    // Balance button: fill the other box with whatever is left of net pay
+    const src = has(S.sentHome) && !has(S.keptHere) ? 'sentHome' : has(S.keptHere) && !has(S.sentHome) ? 'keptHere' : lastSplit;
+    const dst = src === 'sentHome' ? 'keptHere' : 'sentHome';
+    const bal = r2(c.net - num(S[src]));
+    const bb = $('balBtn');
+    if (has(S[src]) && Math.abs(left) >= 0.005 && bal >= 0 && Math.abs(num(S[dst]) - bal) >= 0.005) {
+      bb.hidden = false; bb.dataset.dst = dst; bb.dataset.val = bal.toFixed(2);
+      bb.textContent = 'Balance RM ' + fmt(bal) + ' → ' + (dst === 'keptHere' ? 'Kept here' : 'Sent home');
+    } else bb.hidden = true;
     if (!has(S.sentHome) && !has(S.keptHere)) { sp.className = 'hint'; sp.textContent = 'Optional. Fill in once you know where the pay went.'; }
     else if (Math.abs(left) < 0.005) { sp.className = 'hint ok'; sp.textContent = 'Adds up to net pay.'; }
     else if (left > 0) { sp.className = 'hint warn'; sp.textContent = 'RM ' + fmt(left) + ' not yet accounted for.'; }
@@ -542,6 +586,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
       S[k] = el.value;
       if (k === 'restRate') S.rateAuto = false;
       if (k === 'idrRate') { MASTER.idrRate = el.value; put(MKEY, MASTER); }   // remembered for next month
+      if (k === 'sentHome' || k === 'keptHere') lastSplit = k;
       update();
     });
   });
@@ -550,6 +595,11 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     if (HIST[m]) { S = Object.assign(clone(HIST[m]), {locked:true}); fillForm(); status('Opened the saved ' + monthLabel(m) + ' slip.'); return; }
     S = newDraft(m); fillForm(); status('');
   });
+  $('balBtn').onclick = () => {
+    const bb = $('balBtn'), dst = bb.dataset.dst;
+    if (dst !== 'sentHome' && dst !== 'keptHere') return;
+    S[dst] = bb.dataset.val; $(dst).value = S[dst]; update();
+  };
   $('allHome').onclick = () => { const n = calc(compose()).net.toFixed(2); S.sentHome = n; S.keptHere = ''; $('sentHome').value = n; $('keptHere').value = ''; update(); };
   $('allKeep').onclick = () => { const n = calc(compose()).net.toFixed(2); S.keptHere = n; S.sentHome = ''; $('keptHere').value = n; $('sentHome').value = ''; update(); };
   $('addExtra').onclick = () => { S.extras.push({label:'',amount:''}); renderLines(S,'extras',$('extras'),'extras',update); update(); $('extras-label-'+(S.extras.length-1)).focus(); };
@@ -586,7 +636,14 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     $('tabHist').setAttribute('aria-pressed', String(v === 'history'));
     $('tabMaster').setAttribute('aria-pressed', String(v === 'master'));
   }
-  $('tabSlip').onclick = () => { location.hash = 'slip'; };
+  // "Home" = New slip, opened on the next month that hasn't been made yet
+  function goHome(){
+    if (!keepDraft(S)) S = newDraft(nextNewMonth());
+    fillForm(); status('');
+    if (location.hash !== '#slip') location.hash = 'slip'; else route();
+    window.scrollTo(0, 0);
+  }
+  $('tabSlip').onclick = goHome;
   $('tabHist').onclick = () => { location.hash = 'history'; };
   $('tabMaster').onclick = () => { location.hash = 'master'; };
   window.addEventListener('hashchange', route);
@@ -644,18 +701,18 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     location.hash = 'slip'; window.scrollTo(0,0);
     status('Opened ' + monthLabel(month) + '. Change anything, then tap Update.');
   }
-  function delRec(b){
+  async function delRec(b){
     const m = b.dataset.del;
     const n = attFor(m).length;
-    if (!b.classList.contains('arm')) {
-      b.classList.add('arm'); b.textContent = n ? 'Tap again: delete with ' + n + (n === 1 ? ' slip' : ' slips') : 'Tap again to delete';
-      setTimeout(() => { if (b.isConnected) { b.classList.remove('arm'); b.textContent = 'Delete'; } }, 4000);
-      return;
-    }
-    delete HIST[m]; persistHist();
-    attFor(m).forEach(a => removeAtt(a.id));
+    const ok = await dialog({title:'Delete ' + monthLabel(m) + '?',
+      body:'This removes the saved payslip' + (n ? ' and its ' + n + (n === 1 ? ' transfer slip' : ' transfer slips') : '') + ' from this phone. It can’t be undone unless you have a backup.',
+      ok:'Delete', cancel:'Cancel', danger:true});
+    if (!ok) return;
+    delete HIST[m];
+    if (!persistHist()) { await dialog({title:'Not deleted', body:'This phone would not save the change. Try again.'}); return; }
+    for (const a of attFor(m)) await removeAtt(a.id);
     renderHist(); update();
-    $('histStatus').textContent = 'Deleted ' + monthLabel(m) + '.';
+    await dialog({title:'Deleted', body:monthLabel(m) + ' has been removed.'});
   }
 
   // ---------- transfer slips (IndexedDB: much more room than localStorage) ----------
@@ -725,7 +782,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 
   async function addFiles(files){
     const month = S.month;
-    if (!month) { status('Pick a month first.'); return; }
+    if (!month) { await dialog({title:'Pick a month first'}); return; }
     const hint = $('attHint');
     let added = 0; const errs = [];
     for (const f of files) {
@@ -742,8 +799,12 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     }
     askPersist();
     attKeyShown = ''; renderAtt(); renderHist();
-    hint.textContent = errs.length ? errs.join(' ') : 'Added ' + added + (added === 1 ? ' slip' : ' slips') + ' to ' + monthLabel(month) + '. Kept on this phone; not printed on the payslip.';
+    hint.textContent = ATT_HINT;
+    if (errs.length) await dialog({title: added ? 'Some files were not added' : 'Not added', body: (added ? 'Added ' + added + '. ' : '') + errs.join('\n')});
+    else await dialog({title: added === 1 ? 'Transfer slip added' : 'Transfer slips added',
+      body: added + (added === 1 ? ' file' : ' files') + ' attached to ' + monthLabel(month) + '. Kept on this phone; not printed on the payslip.'});
   }
+  const ATT_HINT = 'Photo or PDF of the bank or remittance receipt. Kept on this phone with this month; not printed on the payslip.';
   async function removeAtt(id){
     try { await idbRun('readwrite', s => s.delete(id)); } catch(e) { return false; }
     const i = ATT.findIndex(a => a.id === id);
@@ -764,13 +825,11 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
       '<div class="nm">'+esc(dateLabel(a.addedAt.slice(0,10)))+'</div>'+
       '<button type="button" class="rm" data-rm="'+a.id+'">Remove</button></div>').join('');
     $('attList').querySelectorAll('[data-view]').forEach(b => b.onclick = () => openViewer(b.dataset.view));
-    $('attList').querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
-      if (!b.classList.contains('arm')) {
-        b.classList.add('arm'); b.textContent = 'Tap to confirm';
-        setTimeout(() => { if (b.isConnected) { b.classList.remove('arm'); b.textContent = 'Remove'; } }, 4000);
-        return;
-      }
-      removeAtt(b.dataset.rm).then(ok => { $('attHint').textContent = ok ? 'Removed.' : 'Could not remove it. Try again.'; });
+    $('attList').querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
+      const ok = await dialog({title:'Remove this transfer slip?', body:'It will be deleted from this phone for ' + monthLabel(S.month) + '.', ok:'Remove', cancel:'Cancel', danger:true});
+      if (!ok) return;
+      const done = await removeAtt(b.dataset.rm);
+      await dialog(done ? {title:'Removed', body:'The transfer slip has been deleted.'} : {title:'Not removed', body:'Something went wrong. Try again.'});
     });
   }
   function thumbsHTML(month){
@@ -800,7 +859,11 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     const ext = viewing.name.match(/\.[^.]+$/) ? '' : (isImg(viewing) ? '.jpg' : '.pdf');
     await saveFile('Transfer_slip_' + viewing.month + '_' + viewing.name.replace(/[^\w.\- ]+/g,'').replace(/\s+/g,'_') + ext, blob, () => {});
   };
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('viewer').hidden) closeViewer(); });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!$('dlg').hidden) closeDlg(false);
+    else if (!$('viewer').hidden) closeViewer();
+  });
 
   $('attFile').addEventListener('change', e => {
     const files = Array.from(e.target.files || []);
@@ -842,17 +905,55 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     return n;
   }
 
+  // ---------- pop-up ----------
+  // One in-app pop-up for every confirmation and acknowledgement. Resolves true for OK, false for Cancel.
+  let dlgResolve = null;
+  function dialog({title, body = '', ok = 'OK', cancel = null, danger = false}){
+    return new Promise(res => {
+      if (dlgResolve) dlgResolve(false);
+      dlgResolve = res;
+      $('dlgTitle').textContent = title;
+      $('dlgBody').textContent = body; $('dlgBody').hidden = !body;
+      const okB = $('dlgOk'), cB = $('dlgCancel');
+      okB.textContent = ok; okB.className = 'btn ' + (danger ? 'danger' : 'primary');
+      cB.hidden = !cancel; if (cancel) cB.textContent = cancel;
+      $('dlg').hidden = false;
+      (cancel ? cB : okB).focus();
+    });
+  }
+  function closeDlg(v){ $('dlg').hidden = true; const r = dlgResolve; dlgResolve = null; if (r) r(v); }
+  $('dlgOk').onclick = () => closeDlg(true);
+  $('dlgCancel').onclick = () => closeDlg(false);
+
   // ---------- save ----------
   const status = t => { $('status').textContent = t; };
-  function saveRec(){
-    if (!S.month) { status('Pick a month first.'); return; }
-    const R = compose(), c = calc(R);
-    const rec = Object.assign(R, {rateAuto:!!S.rateAuto, gross:c.gross, totalDed:c.totalDed, net:c.net, savedAt:new Date().toISOString()});
-    const prev = HIST[S.month];
-    HIST[S.month] = rec;
-    if (persistHist()) { askPersist(); S = Object.assign(clone(rec), {locked:true}); status('Saved ' + monthLabel(S.month) + ' on this device.'); }
-    else { if (prev) HIST[S.month] = prev; else delete HIST[S.month]; status('This device would not save it. Download the PDF to keep a copy.'); }
-    renderHist(); update();
+  let saving = false;
+  async function saveRec(){
+    if (saving) return;
+    if (!S.month) { await dialog({title:'Pick a month first'}); return; }
+    const month = S.month, exists = !!HIST[month];
+    if (exists) {
+      const ok = await dialog({title:'Overwrite ' + monthLabel(month) + '?',
+        body:'A payslip for this month is already saved. Updating will replace the existing information.', ok:'Overwrite', cancel:'Cancel', danger:true});
+      if (!ok) return;
+    }
+    saving = true;
+    try {
+      const R = compose(), c = calc(R);
+      const rec = Object.assign(R, {rateAuto:!!S.rateAuto, gross:c.gross, totalDed:c.totalDed, net:c.net, savedAt:new Date().toISOString()});
+      const prev = HIST[month];
+      HIST[month] = rec;
+      if (!persistHist()) {
+        if (prev) HIST[month] = prev; else delete HIST[month];
+        await dialog({title:'Not saved', body:'This phone would not save it. Download the PDF to keep a copy.'});
+        return;
+      }
+      askPersist();
+      S = Object.assign(clone(rec), {locked:true});
+      renderHist(); update();
+      await dialog({title: exists ? 'Payslip updated' : 'Payslip saved', body: monthLabel(month) + ' is saved on this phone.'});
+      goHome();
+    } finally { saving = false; }
   }
   $('saveBtn').onclick = saveRec; $('saveBtn2').onclick = saveRec;
 
@@ -865,7 +966,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     try { file = new File([blob], filename, {type:mime}); } catch(e) {}
     if (file && navigator.canShare && navigator.canShare({files:[file]})) {
       try { await navigator.share({files:[file]}); return true; }
-      catch(e) { if (e && e.name === 'AbortError') { st('Cancelled.'); return false; } }
+      catch(e) { if (e && e.name === 'AbortError') { st(''); return false; } }
     }
     try {
       const url = URL.createObjectURL(blob);
@@ -873,36 +974,47 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       return true;
-    } catch(e) { st('Could not save the file on this device.'); return false; }
+    } catch(e) { st(''); await dialog({title:'File not saved', body:'Could not save the file on this device.'}); return false; }
   }
   function askPersist(){ try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch(e) {} }
   async function exportBackup(){
     const st = msg => { $('histStatus').textContent = msg; };
     const recs = Object.values(HIST).sort((a,b) => a.month.localeCompare(b.month));
-    if (!recs.length && !ATT.length) { st('Nothing to export yet.'); return; }
+    if (!recs.length && !ATT.length) { await dialog({title:'Nothing to back up yet', body:'Save a payslip first.'}); return; }
     st('Preparing backup…');
     let attachments = [];
     try { attachments = await exportAtts(); }
-    catch(e) { st('Could not read the transfer slips, so the backup was not made. Try again.'); return; }
+    catch(e) { st(''); await dialog({title:'Backup not made', body:'Could not read the transfer slips. Try again.'}); return; }
     const body = JSON.stringify({app:'helper-payslip', version:3, exportedAt:new Date().toISOString(), master:MASTER, payslips:recs, attachments});
     const filename = 'payslip-backup-' + todayISO() + '.json';
     if (await saveFile(filename, body, st)) {
       try { localStorage.setItem(BKEY, new Date().toISOString()); } catch(e) {}
-      st('Backup saved: ' + filename + (attachments.length ? ' (includes ' + attachments.length + (attachments.length === 1 ? ' transfer slip)' : ' transfer slips)') : ''));
-      renderBackupInfo();
+      st(''); renderBackupInfo();
+      await dialog({title:'Backup saved', body: filename + '\n' + recs.length + (recs.length === 1 ? ' payslip' : ' payslips') +
+        (attachments.length ? ' and ' + attachments.length + (attachments.length === 1 ? ' transfer slip' : ' transfer slips') : '') + '.'});
     }
   }
   function importBackup(file){
     const st = msg => { $('histStatus').textContent = msg; };
     const fr = new FileReader();
-    fr.onload = () => {
+    fr.onload = async () => {
       let data;
-      try { data = JSON.parse(fr.result); } catch(e) { st('That file is not a payslip backup.'); return; }
+      const notBackup = () => dialog({title:'Not a payslip backup', body:'Choose a file made with Export backup.'});
+      try { data = JSON.parse(fr.result); } catch(e) { await notBackup(); return; }
       const list = Array.isArray(data) ? data : (data && Array.isArray(data.payslips) ? data.payslips : null);
-      if (!list) { st('That file is not a payslip backup.'); return; }
+      if (!list) { await notBackup(); return; }
+      const valid = list.filter(r => r && /^\d{4}-\d{2}$/.test(String(r.month)));
+      const clash = valid.filter(r => HIST[r.month]).map(r => r.month).sort();
+      if (clash.length) {
+        const names = clash.map(shortMonth);
+        const ok = await dialog({title:'Overwrite ' + clash.length + (clash.length === 1 ? ' saved month?' : ' saved months?'),
+          body:'This backup has ' + (names.length > 4 ? names.slice(0,4).join(', ') + ' and ' + (names.length - 4) + ' more' : names.join(', ')) +
+            ', which ' + (clash.length === 1 ? 'is' : 'are') + ' already saved here. Importing will replace the existing information.',
+          ok:'Overwrite', cancel:'Cancel', danger:true});
+        if (!ok) return;
+      }
       let added = 0, replaced = 0;
-      list.forEach(r => {
-        if (!r || !/^\d{4}-\d{2}$/.test(String(r.month))) return;
+      valid.forEach(r => {
         if (HIST[r.month]) replaced++; else added++;
         HIST[r.month] = normalizeRec(r);
       });
@@ -913,14 +1025,13 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
         put(MKEY, MASTER); fillMaster();
       }
       const okHist = persistHist();
-      importAtts(Array.isArray(data.attachments) ? data.attachments : []).then(nAtt => {
-        if (!okHist) st('Imported, but this device would not keep it.');
-        else st('Imported ' + (added + replaced) + ' payslips' + (replaced ? ' (' + replaced + ' replaced)' : '') +
-          (nAtt ? ' and ' + nAtt + (nAtt === 1 ? ' transfer slip' : ' transfer slips') : '') + '.');
-        renderHist(); update();
-      });
+      const nAtt = await importAtts(Array.isArray(data.attachments) ? data.attachments : []);
+      renderHist(); update();
+      if (!okHist) await dialog({title:'Import not kept', body:'This phone would not save the imported payslips.'});
+      else await dialog({title:'Backup imported', body:(added + replaced) + (added + replaced === 1 ? ' payslip' : ' payslips') + (replaced ? ' (' + replaced + ' replaced)' : '') +
+        (nAtt ? ' and ' + nAtt + (nAtt === 1 ? ' transfer slip' : ' transfer slips') : '') + ' restored.'});
     };
-    fr.onerror = () => st('Could not read that file.');
+    fr.onerror = () => dialog({title:'Could not read that file'});
     fr.readAsText(file);
   }
   $('exportBtn').onclick = exportBackup;
@@ -1029,14 +1140,15 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
   async function download(R, statusId){
     const st = msg => { $(statusId).textContent = msg; };
     if (dlBusy) return;
-    if (!window.jspdf) { st('The PDF maker did not load. Check your connection and reopen the page.'); return; }
+    if (!window.jspdf) { await dialog({title:'PDF not made', body:'The PDF maker did not load. Close the app and open it again.'}); return; }
     dlBusy = true; st('Preparing PDF…');
     try {
       const blob = buildPdf(R, calc(R)).output('blob');
       const safe = (String(R.employee||'').trim() || 'Helper').replace(/[^\w\- ]+/g,'').replace(/\s+/g,'_');
       const filename = 'Payslip_' + safe + '_' + (R.month || 'month') + '.pdf';
-      if (await saveFile(filename, blob, st)) st('Saved ' + filename);
-    } finally { dlBusy = false; }
+      if (await saveFile(filename, blob, st)) { st(''); await dialog({title:'PDF ready', body:filename}); }
+    } catch(e) { st(''); await dialog({title:'PDF not made', body:'Something went wrong while making the PDF. Try again.'}); }
+    finally { dlBusy = false; }
   }
   $('dlBtn').onclick = () => download(compose(), 'status'); $('dlBtn2').onclick = () => download(compose(), 'status');
 
