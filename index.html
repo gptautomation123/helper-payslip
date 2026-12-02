@@ -177,6 +177,11 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .thumbs button img{width:100%;height:100%;object-fit:cover;display:block}
 .thumbs button span{font-family:var(--f-num);font-size:.68rem;font-weight:600;color:var(--accent)}
 .thumbs .lbl{font-size:.75rem;color:var(--muted)}
+.opt{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:start;padding:10px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer;background:var(--bg)}
+.opt:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.opt input{width:auto;margin:3px 0 0;accent-color:var(--accent)}
+.opt b{display:block;font-size:.9rem;font-weight:600}
+.opt small{display:block;color:var(--muted);font-size:.78rem;margin-top:2px}
 .chipbtn.bal{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 /* In-app pop-up (confirmations and acknowledgements) */
 .dlg{position:fixed;inset:0;z-index:30;background:rgba(6,14,13,.55);display:flex;align-items:center;justify-content:center;
@@ -246,6 +251,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
         <fieldset>
           <legend>Deductions</legend>
           <div class="lines" id="deds"></div>
+          <div class="hint" id="socsoHint"></div>
           <button type="button" class="add" id="addDed">+ Add deduction</button>
           <div class="sub"><span>Total deductions</span><span id="dedOut"></span></div>
         </fieldset>
@@ -317,6 +323,16 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
         <legend>Pay</legend>
         <label class="f" for="m-basic">Basic salary (RM)<input class="num" id="m-basic" inputmode="decimal"></label>
         <span class="hint">Rest-day rate is worked out from this: basic ÷ 26 × 1.5.</span>
+      </fieldset>
+      <fieldset>
+        <legend>SOCSO</legend>
+        <label class="opt" for="m-socso-injury"><input type="radio" name="socsoMode" id="m-socso-injury" value="injury">
+          <span><b>Automatic · 1.25% employment injury</b><small>Same amounts as your spreadsheet, e.g. RM 24.40 for wages over RM 1,900 to RM 2,000.</small></span></label>
+        <label class="opt" for="m-socso-invalidity"><input type="radio" name="socsoMode" id="m-socso-invalidity" value="invalidity">
+          <span><b>Automatic · 0.5% invalidity</b><small>The share PERKESO lists for the worker, e.g. RM 9.75 for the same wages.</small></span></label>
+        <label class="opt" for="m-socso-manual"><input type="radio" name="socsoMode" id="m-socso-manual" value="manual">
+          <span><b>Enter by hand</b><small>Uses the SOCSO amount in Default deductions.</small></span></label>
+        <span class="hint">Automatic SOCSO uses gross pay (basic + rest days + other earnings) and PERKESO's contribution table, wage ceiling RM 6,000. It updates as you change rest days.</span>
       </fieldset>
       <fieldset>
         <legend>Default deductions</legend>
@@ -394,7 +410,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
   const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); storageOK = true; return true; } catch(e) { storageOK = false; return false; } };
 
   const DETAIL_KEYS = ['employee','passport','nationality','position','employer','employerInfo'];
-  const masterDefaults = { employee:'', passport:'', nationality:'', position:'Domestic helper', employer:'', employerInfo:'', basic:'', idrRate:'',
+  const masterDefaults = { employee:'', passport:'', nationality:'', position:'Domestic helper', employer:'', employerInfo:'', basic:'', idrRate:'', socsoMode:'injury',
     deds:[{label:'SOCSO',amount:''},{label:'Medical',amount:''}] };
   const firstRun = !get(MKEY);
   let MASTER = Object.assign(clone(masterDefaults), get(MKEY) || {});
@@ -407,7 +423,8 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 
   function newDraft(month){
     return { month, payDate: todayISO(), restDays:String(sundays(month)), restRate:autoRate(num(MASTER.basic)).toFixed(2), rateAuto:true,
-      extras:[], deds:clone(MASTER.deds), sentHome:'', keptHere:'', idrRate:MASTER.idrRate || '', note:'', locked:false };
+      extras:[], deds:clone(MASTER.deds), sentHome:'', keptHere:'', idrRate:MASTER.idrRate || '', note:'', locked:false,
+      socsoMode: MASTER.socsoMode || 'manual' };
   }
   let S = get(DKEY);
   // New slip always opens on the month after the latest saved one (or last month if nothing is saved yet).
@@ -419,6 +436,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
   }
   const keepDraft = d => d && d.month && !d.locked && !HIST[d.month] && d.month === nextNewMonth();
   if (!keepDraft(S)) S = newDraft(nextNewMonth());
+  if (!('socsoMode' in S)) S.socsoMode = MASTER.socsoMode;   // drafts started before automatic SOCSO existed
   const saveDraft = () => put(DKEY, S);
 
   // A slip = month fields + employee/employer details + basic.
@@ -430,18 +448,53 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     return R;
   }
 
+  // ---------- SOCSO (PERKESO Act 4 contribution table) ----------
+  // Wage brackets: up to 30, 50, 70, 100, then >100–140, >140–200, then RM 100 steps up to the RM 6,000 ceiling.
+  // For brackets above RM 100 the published amounts follow one rule: take the bracket midpoint, then
+  //   employment injury (1.25%) rounded to the nearest 10 sen, invalidity (0.5%) rounded to the nearest 5 sen.
+  // Checked against PERKESO's published rows, e.g. >1,800–1,900 = 23.10 / 9.25, >1,900–2,000 = 24.40 / 9.75,
+  // >5,900–6,000 = 74.40 / 29.75. The four lowest brackets don't follow the rule, so they are listed as published.
+  const SOCSO_LOW = [[0,30,0.30,0.10],[30,50,0.50,0.20],[50,70,0.80,0.30],[70,100,1.10,0.40]];
+  const SOCSO_CEILING = 6000;
+  function socsoBracket(wage){
+    const w = r2(wage);
+    if (!(w > 0)) return null;
+    for (const [lo, hi, inj, inv] of SOCSO_LOW) if (w <= hi) return {from:lo, to:hi, injury:inj, invalidity:inv, capped:false};
+    const capW = Math.min(w, SOCSO_CEILING);
+    let lo, hi;
+    if (capW <= 140) { lo = 100; hi = 140; }
+    else if (capW <= 200) { lo = 140; hi = 200; }
+    else { hi = Math.ceil(capW / 100 - 1e-9) * 100; lo = hi - 100; }
+    const mid = (lo + hi) / 2;
+    return {from:lo, to:hi, capped: w > SOCSO_CEILING,
+      injury: Math.round(mid * 0.0125 * 10) / 10,
+      invalidity: Math.round(mid * 0.005 * 20) / 20};
+  }
+  const isSocsoAuto = m => m === 'injury' || m === 'invalidity';
+  const socsoIndex = list => (list || []).findIndex(x => /socso|perkeso/i.test(String(x && x.label || '')));
+  function socsoInfo(R, gross){
+    if (!isSocsoAuto(R.socsoMode)) return null;
+    const b = socsoBracket(gross);
+    if (!b) return null;
+    return {mode:R.socsoMode, amount: R.socsoMode === 'injury' ? b.injury : b.invalidity, from:b.from, to:b.to, capped:b.capped};
+  }
+
   function calc(R){
     const basic = num(R.basic), days = num(R.restDays), rate = num(R.restRate);
     const restPay = r2(days * rate);
     const keep = x => has(x.label) || num(x.amount);
     const extras = (R.extras||[]).filter(keep).map(x => ({label:has(x.label)?x.label.trim():'Other earning', amount:r2(num(x.amount))}));
-    const deds = (R.deds||[]).filter(keep).map(x => ({label:has(x.label)?x.label.trim():'Deduction', amount:r2(num(x.amount))}));
     const earnings = [{label:'Basic salary', amount:r2(basic)}];
     if (days || restPay) earnings.push({label:'Rest day work ('+fmtDays(days)+' × RM '+fmt(rate)+')', amount:restPay});
     earnings.push(...extras);
     const gross = r2(earnings.reduce((a,b)=>a+b.amount,0));
+    // Automatic SOCSO replaces the amount on the SOCSO line (adds one if missing)
+    const socso = socsoInfo(R, gross);
+    const raw = (R.deds||[]).map(x => Object.assign({}, x));
+    if (socso) { const i = socsoIndex(raw); if (i >= 0) raw[i].amount = socso.amount; else raw.unshift({label:'SOCSO', amount:socso.amount}); }
+    const deds = raw.filter(keep).map(x => ({label:has(x.label)?x.label.trim():'Deduction', amount:r2(num(x.amount))}));
     const totalDed = r2(deds.reduce((a,b)=>a+b.amount,0));
-    return {earnings, deds, gross, totalDed, net:r2(gross-totalDed)};
+    return {earnings, deds, gross, totalDed, net:r2(gross-totalDed), socso};
   }
 
   // ---------- IDR (reference only) ----------
@@ -571,8 +624,29 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
       (rem.length ? '<div class="rem"><div class="k">Remarks</div><div>'+esc(rem.join('\n'))+'</div></div>' : '')+
       '<div class="foot">This is a computer-generated payslip. No signature is required.</div>';
   }
+  // Keep the SOCSO box on the form in step with the automatic amount
+  function syncSocso(c){
+    (S.deds || []).forEach((_, i) => { const el = $('deds-amount-'+i); if (el) { el.readOnly = false; el.removeAttribute('title'); } });
+    const h = $('socsoHint');
+    if (c.socso) {
+      let i = socsoIndex(S.deds);
+      if (i < 0) { S.deds.unshift({label:'SOCSO', amount:''}); renderLines(S,'deds',$('deds'),'deds',update); i = 0; }
+      S.deds[i].amount = c.socso.amount.toFixed(2);
+      const el = $('deds-amount-'+i);
+      if (el) { el.value = S.deds[i].amount; el.readOnly = true; el.title = 'Worked out automatically'; }
+      h.innerHTML = 'SOCSO is automatic: gross RM ' + fmt(c.gross) + (c.socso.capped ? ' (capped at RM 6,000)' : '') + ' falls in the PERKESO bracket ' +
+        (c.socso.from ? 'over RM ' + fmt(c.socso.from).replace('.00','') + ' to ' : 'up to ') + 'RM ' + fmt(c.socso.to).replace('.00','') +
+        ', ' + (c.socso.mode === 'injury' ? '1.25% employment injury' : '0.5% invalidity') + ' = <b>RM ' + fmt(c.socso.amount) + '</b>. ' +
+        '<button type="button" class="linkbtn" id="socsoManual">Enter by hand</button>';
+    } else if (socsoIndex(S.deds) >= 0 && isSocsoAuto(MASTER.socsoMode)) {
+      h.innerHTML = 'SOCSO is entered by hand on this slip. <button type="button" class="linkbtn" id="socsoAuto">Work it out automatically</button>';
+    } else h.textContent = '';
+    const bm = $('socsoManual'); if (bm) bm.onclick = () => { S.socsoMode = 'manual'; update(); };
+    const ba = $('socsoAuto'); if (ba) ba.onclick = () => { S.socsoMode = MASTER.socsoMode; update(); };
+  }
   function update(){
     const R = compose(), c = calc(R);
+    syncSocso(c);
     $('grossOut').textContent = 'RM ' + fmt(c.gross);
     $('dedOut').textContent = 'RM ' + fmt(c.totalDed);
     $('barNet').textContent = 'RM ' + fmt(c.net);
@@ -617,6 +691,7 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
   }
   function fillMaster(){
     MFIELDS.forEach(k => { $('m-'+k).value = MASTER[k] == null ? '' : MASTER[k]; });
+    document.querySelectorAll('input[name="socsoMode"]').forEach(r => { r.checked = r.value === (MASTER.socsoMode || 'manual'); });
     renderLines(MASTER, 'deds', $('m-deds'), 'm-deds', masterDedsChanged);
   }
   function masterDedsChanged(){
@@ -624,6 +699,12 @@ label.add:focus-within{outline:2px solid var(--accent);outline-offset:2px}
     masterChanged();
   }
   MFIELDS.forEach(k => $('m-'+k).addEventListener('input', () => { MASTER[k] = $('m-'+k).value; masterChanged(); }));
+  document.querySelectorAll('input[name="socsoMode"]').forEach(r => r.addEventListener('change', () => {
+    if (!r.checked) return;
+    MASTER.socsoMode = r.value;
+    if (!S.locked && !HIST[S.month]) S.socsoMode = r.value;   // the new slip follows straight away; saved slips are left alone
+    masterChanged();
+  }));
   $('m-addDed').onclick = () => { MASTER.deds.push({label:'',amount:''}); renderLines(MASTER,'deds',$('m-deds'),'m-deds',masterDedsChanged); masterDedsChanged(); $('m-deds-label-'+(MASTER.deds.length-1)).focus(); };
   $('masterForm').addEventListener('submit', e => e.preventDefault());
 
